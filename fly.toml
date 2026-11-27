@@ -1,0 +1,31 @@
+# Rename the app before your first deploy: fly launch --copy-config --no-deploy --name <your-name>
+app = "deal-hunter"
+primary_region = "iad"
+
+[env]
+  DB_PATH = "/data/deals.db"
+  CHECK_INTERVAL_MINUTES = "30"
+
+# SQLite lives on a volume so the watchlist and price history survive deploys.
+[[mounts]]
+  source = "deal_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The hunter runs its own schedule, so the machine must stay up.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
