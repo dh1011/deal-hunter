@@ -1,9 +1,10 @@
-"""The dashboard page. Written for people who just want to know: is it cheap yet?"""
+"""The dashboard page: big numbers, gauges and icons, very few words."""
 
 import html
 import os
 import time
 from string import Template
+from urllib.parse import urlparse
 
 from . import ai, db
 from .slack import channel, money
@@ -11,34 +12,35 @@ from .slack import channel, money
 e = html.escape
 
 EXAMPLES = [
-    ("🔊", "Echo Dot under $45", "Watch https://www.amazon.com/dp/B09B8V1LZ3 and tell me if it drops under $45"),
-    ("📺", "A 4K TV under $700", "Ping me when a 4K TV drops under $700"),
-    ("🎧", "AirPods Pro under $180", "Tell me when AirPods Pro drop under $180"),
-    ("💬", "What's my best deal?", "Which of my deals is the best buy right now?"),
+    ("🔊", "Echo Dot < $45", "Watch https://www.amazon.com/dp/B09B8V1LZ3 and tell me if it drops under $45"),
+    ("📺", "4K TV < $700", "Ping me when a 4K TV drops under $700"),
+    ("🎧", "AirPods < $180", "Tell me when AirPods Pro drop under $180"),
+    ("💬", "Best deal?", "Which of my deals is the best buy right now?"),
 ]
+
+R = 26                       # gauge radius
+CIRC = 2 * 3.14159265 * R
 
 
 def ago(ts: float | None) -> str:
     if not ts:
-        return "not checked yet"
+        return "—"
     s = int(time.time() - ts)
-    if s < 60:
-        return "just now"
-    if s < 3600:
-        return f"{s // 60} min ago"
-    if s < 86400:
-        return f"{s // 3600} hr ago"
-    return f"{s // 86400} days ago"
+    return "now" if s < 60 else f"{s // 60}m" if s < 3600 else f"{s // 3600}h" if s < 86400 else f"{s // 86400}d"
+
+
+def short(v: float, cur: str) -> str:
+    """$78 rather than $78.00 when it's a whole number; used where space is tight."""
+    return f"{cur}{v:,.0f}" if abs(v - round(v)) < 0.005 or v >= 100 else f"{cur}{v:,.2f}"
 
 
 def trend(points: list[dict], target: float) -> str:
-    """A tiny price chart with the target as a dashed line."""
     if len(points) < 2:
         return ""
     vals = [p["price"] for p in points]
     lo, hi = min(vals + [target]), max(vals + [target])
     span = (hi - lo) or 1
-    w, h = 240, 44
+    w, h = 240, 36
     xy = " ".join(f"{i * w / (len(vals) - 1):.1f},{h - (v - lo) / span * h:.1f}" for i, v in enumerate(vals))
     ty = h - (target - lo) / span * h
     return (f'<svg class="trend" viewBox="-3 -3 {w + 6} {h + 6}" preserveAspectRatio="none" aria-label="Price over time">'
@@ -46,80 +48,83 @@ def trend(points: list[dict], target: float) -> str:
             f'<polyline points="{xy}" class="ln"/></svg>')
 
 
-def status(w: dict) -> tuple[str, str, float]:
-    """(css class, plain-English status, progress 0..1 towards the target)."""
+def status(w: dict) -> tuple[str, str, str, float]:
+    """(css class, gauge centre, badge, progress 0..1 towards the target)."""
     now, target, cur = w["last_price"], w["target_price"], w["currency"]
     if now is None:
         if w["last_error"]:
-            return "trouble", "Couldn't read the price this time. I'll keep trying.", 0
+            return "trouble", "⚠️", "Retrying", 0
         if w["kind"] == "feed" and w["last_checked"]:
-            return "waiting", "No matching deals yet. I'm keeping an eye out.", 0
-        return "waiting", "Getting the first price…", 0
+            return "waiting", "🔎", "Searching", 0
+        return "waiting", "⏳", "Starting", 0
     if now <= target:
-        saved = f" — {money(target - now, cur)} under your price" if target - now >= 0.01 else ""
-        return "hit", f"🎯 It hit your price{saved}!", 1
-    gap = now - target
+        under = target - now
+        return "hit", "🎯", (f"🎉 {short(under, cur)} under" if under >= 0.5 else "🎉 Hit!"), 1
     start = db.max_price(w["id"]) or now
     progress = 0 if start <= target else max(0.04, min(0.96, (start - now) / (start - target)))
-    return "waiting", f"{money(gap, cur)} to go", progress
+    gap = short(now - target, cur)
+    return "waiting", f"-{gap}", f"{gap} to go", progress
+
+
+def gauge(center: str, progress: float) -> str:
+    dash = CIRC * progress
+    return (f'<svg class="gauge" viewBox="0 0 64 64" aria-hidden="true">'
+            f'<circle cx="32" cy="32" r="{R}" class="g-bg"/>'
+            + (f'<circle cx="32" cy="32" r="{R}" class="g-fg" stroke-dasharray="{dash:.1f} {CIRC:.1f}"/>' if progress else '')
+            + f'<text x="32" y="33" class="g-tx{" emo" if not center.startswith("-") else ""}">{e(center)}</text></svg>')
+
+
+def site(url: str) -> str:
+    return urlparse(url).netloc.removeprefix("www.")
 
 
 def card(w: dict, verdicts: dict[int, str]) -> str:
-    cls, text, progress = status(w)
+    cls, center, badge, progress = status(w)
     cur = w["currency"]
-    if w["kind"] == "feed":
-        where = f'Searching {e(_site(w["url"]).removeprefix("on ") or "deal sites")} for “{e(w["keywords"])}”'
-    else:
-        where = e(_site(w["url"]))
-    verdict = verdicts.get(w["id"])
-    tip = f' title="{e(w["last_error"])}"' if w["last_error"] else ""
-    now_label = "Best deal found" if w["kind"] == "feed" else "Price now"
+    sub = (f'🔎 {e(site(w["url"]))} · “{e(w["keywords"])}”' if w["kind"] == "feed" else f'🛒 {e(site(w["url"]))}')
+    v = verdicts.get(w["id"])
+    tip = e(w["last_error"] or "")
+    now = money(w["last_price"], cur) if w["last_price"] is not None else "—"
+    name = e(w["name"] or "Item")
     return f"""
 <article class="item {cls}">
   <div class="item-top">
-    <a class="item-name" href="{e(w['url'])}" target="_blank" rel="noopener">{e(w['name'] or 'Item')}</a>
-    <span class="where">{where}</span>
+    {gauge(center, progress)}
+    <div class="item-id">
+      <a class="item-name" href="{e(w['url'])}" target="_blank" rel="noopener">{name}</a>
+      <span class="sub">{sub}</span>
+      <span class="badge" title="{tip}">{badge}</span>
+    </div>
   </div>
   <div class="prices">
-    <div><span class="lbl">{now_label}</span><span class="big">{money(w['last_price'], cur) if w['last_price'] is not None else '—'}</span></div>
-    <div class="yours"><span class="lbl">Your price</span><span class="big target">{money(w['target_price'], cur)}</span></div>
+    <div title="{'Best deal found' if w['kind'] == 'feed' else 'Price now'}"><span class="lbl">Now</span><span class="big">{now}</span></div>
+    <div class="goal" title="Your target price"><span class="lbl">🎯 Goal</span><span class="big target">{money(w['target_price'], cur)}</span></div>
   </div>
-  <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{round(progress * 100)}">
-    <span style="width:{progress * 100:.0f}%"></span></div>
-  <p class="state"{tip}>{text}</p>
   {trend(db.history(w['id']), w['target_price']) if w['kind'] == 'page' else ''}
-  {_take(verdict)}
+  {f'<p class="verdict" title="{e(v)}">🤖 {e(v)}</p>' if v else ''}
   <div class="item-foot">
-    <span class="when">Checked {ago(w['last_checked'])}</span>
-    <details class="change"><summary>Edit price</summary>
+    <span class="when" title="Last checked">🕒 {ago(w['last_checked'])}</span>
+    <details class="change"><summary class="icon" title="Change goal" aria-label="Change goal">✏️</summary>
       <form method="post" action="/watches/{w['id']}/target">
-        <label>Tell me when it's under <span class="money-in">{e(cur)}
-          <input name="target_price" type="number" step="0.01" min="0.01" value="{w['target_price']:.2f}" inputmode="decimal"></span></label>
+        <span class="money-in">🎯 {e(cur)}<input name="target_price" type="number" step="0.01" min="0.01"
+          value="{w['target_price']:.2f}" inputmode="decimal" aria-label="New goal price"></span>
         <button class="small">Save</button></form></details>
-    <form method="post" action="/watches/{w['id']}/check"><button class="link">Check now</button></form>
-    <form method="post" action="/watches/{w['id']}/delete" onsubmit="return confirm('Stop watching {e(w['name'] or 'this')}?')">
-      <button class="link danger">Remove</button></form>
+    <form method="post" action="/watches/{w['id']}/check"><button class="icon" title="Check now" aria-label="Check now">↻</button></form>
+    <form method="post" action="/watches/{w['id']}/delete" onsubmit="return confirm('Remove {name}?')">
+      <button class="icon danger" title="Remove" aria-label="Remove">🗑</button></form>
   </div>
 </article>"""
 
 
-def _vline(a: dict) -> str:
-    return f'<span class="verdict-line">{e(a["verdict"])}</span>' if a["verdict"] else ""
-
-
-def _take(v: str | None) -> str:
-    return f'<p class="verdict"><b>My take:</b> {e(v)}</p>' if v else ""
-
-
-def _site(url: str) -> str:
-    from urllib.parse import urlparse
-    host = urlparse(url).netloc.removeprefix("www.")
-    return f"on {host}" if host else ""
-
-
-def _msg(m: dict) -> str:
-    you = m["role"] == "you"
-    return f'<p class="msg {"you" if you else "me"}"><b>{"You" if you else "Deal Hunter"}</b>{e(m["text"])}</p>'
+def hit_tile(a: dict) -> str:
+    cur = a["currency"]
+    under = a["target"] - a["price"]
+    return f"""
+<a class="tile" href="{e(a['url'])}" target="_blank" rel="noopener" title="{e(a['verdict'])}">
+  <span class="t-price">{money(a['price'], cur)}</span>
+  <span class="t-name">{e(a['title'])}</span>
+  <span class="t-meta"><span class="pill">{'🎉 ' + short(under, cur) + ' under' if under >= 0.5 else '🎉 Hit'}</span> 🎯 {short(a['target'], cur)} · {ago(a['created_at'])}</span>
+</a>"""
 
 
 def render() -> str:
@@ -131,47 +136,37 @@ def render() -> str:
             verdicts[a["watch_id"]] = a["verdict"]
 
     chat = db.recent_chat(12)
-    last_reply = next((m for m in reversed(chat) if m["role"] != "you"), None)
-    last_ask = next((m for m in reversed(chat) if m["role"] == "you"), None)
-    reply = ""
-    if last_reply:
-        asked = f'<p class="asked">You asked: “{e(last_ask["text"])}”</p>' if last_ask else ""
-        reply = (f'<div class="reply" id="agent"><img src="/static/logo.png" alt="" class="avatar">'
-                 f'<div>{asked}<p>{e(last_reply["text"])}</p></div></div>')
+    last = next((m for m in reversed(chat) if m["role"] != "you"), None)
+    reply = (f'<div class="reply" id="agent"><img src="/static/logo.png" alt="" class="avatar"><p>{e(last["text"])}</p></div>'
+             if last else "")
     history = ""
     if len(chat) > 2:
-        history = ('<details class="history"><summary>Earlier conversation</summary>' + "".join(
-            _msg(m) for m in chat[:-2]) + "</details>")
+        history = ('<details class="history"><summary>💬 History</summary>' + "".join(
+            f'<p class="msg {"you" if m["role"] == "you" else "me"}">{"🙂" if m["role"] == "you" else "🎯"} {e(m["text"])}</p>'
+            for m in chat[:-1]) + "</details>")
 
-    hits = [a for a in alerts]
-    hit_html = "".join(f"""
-<li><a href="{e(a['url'])}" target="_blank" rel="noopener">{e(a['title'])}</a>
-  <span class="deal-price">{money(a['price'], a['currency'])}</span>
-  <span class="muted">your price {money(a['target'], a['currency'])} · {ago(a['created_at'])}</span>
-  {_vline(a)}</li>""" for a in hits)
-
-    via = channel()
-    if via == "log":
-        bell = "Deals show up on this page. (Slack isn't connected yet.)"
-    else:
-        bell = "I'll message you on Slack when a price is right."
+    hit_count = sum(1 for w in watches if w["last_price"] is not None and w["last_price"] <= w["target_price"])
+    slack_on = channel() != "log"
     interval = os.environ.get("CHECK_INTERVAL_MINUTES", "30")
-    brain = "on" if ai.enabled() else "off"
+    stats = "".join(f'<div class="stat" title="{t}"><span class="s-ic">{i}</span><span class="s-v">{v}</span><span class="s-l">{l}</span></div>'
+                    for i, v, l, t in (
+                        ("👀", len(watches), "watching", "Items on your list"),
+                        ("🎯", hit_count, "at goal", "Items at or under your goal price"),
+                        ("⏱", f"{interval}m", "checks", f"Prices are checked every {interval} minutes"),
+                        ("🔔", "Slack" if slack_on else "Here", "alerts",
+                         "Alerts go to Slack" if slack_on else "Alerts show on this page (Slack not connected)")))
 
-    cards = "".join(card(w, verdicts) for w in watches)
-    if not cards:
-        cards = """<div class="empty"><img src="/static/logo.png" alt="">
-<h3>Your list is empty</h3><p>Type something you want above, or tap one of the examples.</p></div>"""
+    cards = "".join(card(w, verdicts) for w in watches) or """<div class="empty"><img src="/static/logo.png" alt="">
+<p>Nothing yet. Tap an example ↑</p></div>"""
 
     return PAGE.substitute(
         examples="".join(f'<button type="button" class="chip" data-msg="{e(msg)}">{icon} {e(label)}</button>'
                          for icon, label, msg in EXAMPLES),
-        reply=reply, history=history,
-        hits=(f'<section class="hits"><h2>🎯 Prices that hit your target</h2><ul>{hit_html}</ul></section>'
-              if hits else ""),
-        cards=cards, count=len(watches), plural="" if len(watches) == 1 else "s",
-        bell=e(bell), interval=e(interval), brain_note="" if brain == "on" else
-        '<p class="notice">The assistant is switched off, so typing requests won\'t work. Use “Add it myself” below.</p>')
+        reply=reply, history=history, stats=stats,
+        hits=(f'<section class="hits"><h2>🎉 Deals</h2><div class="tiles">{"".join(hit_tile(a) for a in alerts)}</div></section>'
+              if alerts else ""),
+        cards=cards,
+        brain_note="" if ai.enabled() else '<p class="notice">⚠️ Assistant off. Use ➕ below.</p>')
 
 
 PAGE = Template("""<!doctype html>
@@ -192,201 +187,191 @@ PAGE = Template("""<!doctype html>
     --green:#3fbf78; --green-2:#55d08b; --green-soft:#1d3426; --gold:#f6c33c; --gold-soft:#3a3016; --gold-ink:#f6d27a;
     --red:#f08a76; --shadow:none;
   }
-  :root:not([data-theme="light"]) header img, :root:not([data-theme="light"]) .reply .avatar,
-  :root:not([data-theme="light"]) .empty img { background:#f6f1ea; border-radius:50%; padding:3px }
+  :root:not([data-theme="light"]) .logo-bg { background:#f6f1ea; border-radius:50%; padding:3px }
 }
-:root[data-theme="dark"] header img, :root[data-theme="dark"] .reply .avatar,
-:root[data-theme="dark"] .empty img { background:#f6f1ea; border-radius:50%; padding:3px }
 :root[data-theme="dark"] {
   --bg:#121814; --card:#1a221d; --ink:#eef2ec; --muted:#9aa59c; --line:#2b362f;
   --green:#3fbf78; --green-2:#55d08b; --green-soft:#1d3426; --gold:#f6c33c; --gold-soft:#3a3016; --gold-ink:#f6d27a;
   --red:#f08a76; --shadow:none;
 }
+:root[data-theme="dark"] .logo-bg { background:#f6f1ea; border-radius:50%; padding:3px }
 * { box-sizing:border-box }
-body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif }
-main { max-width:1040px; margin:0 auto; padding:20px 16px 64px }
+body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif }
+main { max-width:1040px; margin:0 auto; padding:18px 16px 56px }
 a { color:var(--green) }
 button { font:inherit; cursor:pointer }
-.muted { color:var(--muted) }
 
-header { display:flex; align-items:center; gap:14px; margin:4px 0 22px }
-header img { width:56px; height:56px; border-radius:50% }
-header h1 { margin:0; font-size:28px; letter-spacing:-.02em; line-height:1.1 }
-header p { margin:2px 0 0; color:var(--muted); font-size:16px }
+header { display:flex; align-items:center; gap:12px; margin:2px 0 16px }
+header img { width:48px; height:48px }
+header h1 { margin:0; font-size:26px; letter-spacing:-.02em }
 
-.ask-card { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:22px; box-shadow:var(--shadow) }
-.ask-card h2 { margin:0 0 4px; font-size:22px }
-.ask-card .hint { margin:0 0 14px; color:var(--muted) }
+.ask-card { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:18px; box-shadow:var(--shadow) }
 .ask { display:flex; gap:10px }
-.ask input { flex:1; min-width:0; font:inherit; font-size:18px; padding:14px 16px; border-radius:14px;
+.ask input { flex:1; min-width:0; font:inherit; font-size:19px; padding:15px 16px; border-radius:14px;
   border:2px solid var(--line); background:var(--bg); color:var(--ink) }
 .ask input:focus { outline:none; border-color:var(--green) }
-.go { background:var(--green); color:#fff; border:0; border-radius:14px; padding:0 22px; font-weight:700; font-size:18px; white-space:nowrap }
+.go { background:var(--green); color:#fff; border:0; border-radius:14px; padding:0 24px; font-weight:800; font-size:19px; white-space:nowrap }
 .go:hover { background:var(--green-2) }
 .go[disabled] { opacity:.7; cursor:wait }
-.chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px }
-.chips span { color:var(--muted); font-size:15px; align-self:center; margin-right:2px }
+.chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px }
 .chip { border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:999px; padding:7px 14px; font-size:15px }
 .chip:hover { border-color:var(--green); color:var(--green) }
-.reply { display:flex; gap:12px; margin-top:18px; padding:14px 16px; background:var(--green-soft); border-radius:16px }
-.reply .avatar { width:36px; height:36px; flex:none }
-.reply p { margin:0 }
-.reply .asked { color:var(--muted); font-size:15px; margin-bottom:4px }
-.history { margin-top:10px; font-size:15px }
-.history summary { color:var(--muted); cursor:pointer }
-.msg { margin:8px 0 0; padding:8px 12px; border-radius:12px; background:var(--bg) }
+.reply { display:flex; gap:10px; align-items:flex-start; margin-top:14px; padding:12px 14px; background:var(--green-soft); border-radius:16px }
+.reply .avatar { width:30px; height:30px; flex:none }
+.reply p { margin:2px 0 0 }
+.history { margin-top:8px; font-size:15px }
+.history summary { color:var(--muted); cursor:pointer; width:max-content }
+.msg { margin:6px 0 0; padding:7px 12px; border-radius:12px; background:var(--bg) }
 .msg.me { background:var(--green-soft) }
-.msg b { display:block; font-size:13px; color:var(--muted) }
 .notice { margin:12px 0 0; padding:10px 14px; border-radius:12px; background:var(--gold-soft); color:var(--gold-ink) }
 
-.hits { margin-top:22px; background:var(--gold-soft); border:2px solid var(--gold); border-radius:20px; padding:16px 20px }
-.hits h2 { margin:0 0 8px; font-size:20px; color:var(--gold-ink) }
-.hits ul { list-style:none; margin:0; padding:0 }
-.hits li { padding:10px 0; border-top:1px solid color-mix(in srgb, var(--gold) 40%, transparent); display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline }
-.hits li:first-child { border-top:0 }
-.hits a { font-weight:600; color:var(--ink) }
-.deal-price { font-weight:800; color:var(--green); font-size:19px }
-.hits .muted { font-size:15px }
-.verdict-line { flex-basis:100%; font-size:15px }
+.stats { display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-top:14px }
+.stat { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:10px 12px; display:grid;
+  grid-template-columns:auto 1fr; column-gap:10px; align-items:center }
+.s-ic { grid-row:span 2; font-size:24px }
+.s-v { font-size:22px; font-weight:800; line-height:1.1 }
+.s-l { font-size:13px; color:var(--muted) }
 
-.list-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin:30px 0 12px; flex-wrap:wrap }
-.list-head h2 { margin:0; font-size:22px }
-.list-head form button { background:none; border:1px solid var(--line); color:var(--ink); border-radius:999px; padding:6px 14px; font-size:15px }
-.list-head form button:hover { border-color:var(--green); color:var(--green) }
-.items { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:16px }
-.item { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:18px; box-shadow:var(--shadow);
+.hits { margin-top:18px }
+h2 { font-size:20px; margin:0 0 10px }
+.tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:12px }
+.tile { display:flex; flex-direction:column; gap:4px; text-decoration:none; color:var(--ink); background:var(--gold-soft);
+  border:2px solid var(--gold); border-radius:16px; padding:12px 14px }
+.tile:hover { filter:brightness(1.03) }
+.t-price { font-size:26px; font-weight:800; color:var(--green); letter-spacing:-.01em }
+.t-name { font-weight:600; font-size:15px; line-height:1.3; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.t-meta { font-size:13px; color:var(--muted); margin-top:auto }
+.pill { display:inline-block; background:var(--gold); color:#3d2b00; font-weight:700; border-radius:999px; padding:1px 8px; margin-right:4px }
+
+.list-head { display:flex; align-items:center; justify-content:space-between; margin:24px 0 10px }
+.list-head h2 { margin:0 }
+.icon-btn { background:var(--card); border:1px solid var(--line); color:var(--ink); border-radius:999px; padding:6px 14px; font-size:15px }
+.icon-btn:hover { border-color:var(--green); color:var(--green) }
+.items { display:grid; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr)); gap:14px }
+.item { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:16px; box-shadow:var(--shadow);
   display:flex; flex-direction:column; gap:10px }
-.item.hit { border:2px solid var(--gold); background:linear-gradient(var(--gold-soft), var(--card) 60%) }
-.item-name { font-weight:700; font-size:18px; color:var(--ink); text-decoration:none; line-height:1.3 }
+.item.hit { border:2px solid var(--gold); background:linear-gradient(var(--gold-soft), var(--card) 55%) }
+.item-top { display:flex; gap:12px; align-items:center }
+.gauge { width:64px; height:64px; flex:none }
+.g-bg { fill:none; stroke:var(--line); stroke-width:7 }
+.g-fg { fill:none; stroke:var(--green); stroke-width:7; stroke-linecap:round; transform:rotate(-90deg); transform-origin:32px 32px }
+.item.hit .g-fg { stroke:var(--gold) }
+.g-tx { font:800 13px system-ui,sans-serif; fill:var(--ink); text-anchor:middle; dominant-baseline:middle }
+.g-tx.emo { font-size:22px }
+.item-id { min-width:0; display:flex; flex-direction:column; gap:2px; align-items:flex-start }
+.item-name { font-weight:700; font-size:17px; color:var(--ink); text-decoration:none; line-height:1.25;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 .item-name:hover { text-decoration:underline }
-.where { display:block; color:var(--muted); font-size:14px; margin-top:2px }
+.sub { color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100% }
+.badge { font-size:13px; font-weight:700; border-radius:999px; padding:1px 9px; background:var(--line); color:var(--ink); margin-top:2px }
+.item.hit .badge { background:var(--gold); color:#3d2b00 }
+.item.trouble .badge { background:color-mix(in srgb, var(--red) 18%, transparent); color:var(--red) }
 .prices { display:flex; justify-content:space-between; gap:12px }
-.prices .yours { text-align:right }
-.lbl { display:block; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em }
-.big { font-size:28px; font-weight:800; font-variant-numeric:tabular-nums; letter-spacing:-.01em }
+.prices .goal { text-align:right }
+.lbl { display:block; font-size:13px; color:var(--muted) }
+.big { font-size:27px; font-weight:800; font-variant-numeric:tabular-nums; letter-spacing:-.01em }
 .big.target { color:var(--green) }
 .item.hit .prices div:first-child .big { color:var(--green) }
-.bar { height:10px; background:var(--line); border-radius:999px; overflow:hidden }
-.bar span { display:block; height:100%; background:var(--green); border-radius:999px }
-.item.hit .bar span { background:var(--gold) }
-.state { margin:0; font-weight:600 }
-.item.hit .state { color:var(--gold-ink) }
-.item.trouble .state { color:var(--red); font-weight:500 }
-.trend { width:100%; height:44px }
+.trend { width:100%; height:36px }
 .trend .ln { fill:none; stroke:var(--green); stroke-width:2.5; vector-effect:non-scaling-stroke }
 .trend .tgt { stroke:var(--gold); stroke-width:2; stroke-dasharray:5 4; vector-effect:non-scaling-stroke }
-.verdict { margin:0; font-size:15px; padding:8px 12px; background:var(--bg); border-radius:10px }
-.item-foot { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; margin-top:auto; padding-top:8px;
-  border-top:1px solid var(--line); font-size:14px }
-.when { color:var(--muted); flex-basis:100%; font-size:14px }
-.item-foot form:last-child { margin-left:auto }
+.verdict { margin:0; font-size:14px; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
+.item-foot { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:auto; padding-top:8px; border-top:1px solid var(--line) }
+.when { color:var(--muted); font-size:14px; margin-right:auto }
 .item-foot form { margin:0 }
-.link { background:none; border:0; padding:4px 0; color:var(--green); font-weight:600 }
-.link.danger { color:var(--muted) } .link.danger:hover { color:var(--red) }
-.change summary { color:var(--green); font-weight:600; cursor:pointer; list-style:none }
+.icon { width:38px; height:38px; display:inline-grid; place-items:center; border-radius:12px; border:1px solid var(--line);
+  background:var(--bg); color:var(--ink); font-size:17px; padding:0; cursor:pointer; list-style:none }
+.icon:hover { border-color:var(--green); color:var(--green) }
+.icon.danger:hover { border-color:var(--red) }
 .change summary::-webkit-details-marker { display:none }
-.change[open] { flex-basis:100%; order:5 }
-.change form { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px }
-.money-in { display:inline-flex; align-items:center; gap:4px }
-.money-in input { width:110px; font:inherit; padding:6px 10px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
-.small { background:var(--green); color:#fff; border:0; border-radius:10px; padding:7px 14px; font-weight:600 }
+.change[open] { order:5; flex-basis:100% }
+.change[open] summary { display:none }
+.change form { display:flex; gap:8px; align-items:center }
+.money-in { display:inline-flex; align-items:center; gap:6px; font-weight:700 }
+.money-in input { width:120px; font:inherit; padding:7px 10px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
+.small { background:var(--green); color:#fff; border:0; border-radius:10px; padding:8px 16px; font-weight:700 }
 
-.empty { grid-column:1/-1; text-align:center; padding:36px 16px; border:2px dashed var(--line); border-radius:20px; color:var(--muted) }
-.empty img { width:72px; opacity:.85 }
-.empty h3 { margin:8px 0 4px; color:var(--ink) }
-.empty p { margin:0 }
+.empty { grid-column:1/-1; text-align:center; padding:32px 16px; border:2px dashed var(--line); border-radius:20px; color:var(--muted) }
+.empty img { width:64px; opacity:.85 }
+.empty p { margin:6px 0 0; font-size:18px }
 
-.footer { margin-top:30px; display:grid; gap:12px }
-.box { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px 18px }
+.footer { margin-top:24px; display:grid; gap:10px }
+.box { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:12px 16px }
 .box > summary { cursor:pointer; font-weight:700 }
 .box[open] > summary { margin-bottom:12px }
-.howto { display:flex; flex-wrap:wrap; gap:8px 22px; color:var(--muted); font-size:15px }
-.howto b { color:var(--ink) }
-.form-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px }
-.form-grid label { font-size:15px; font-weight:600; display:block }
-.form-grid .help { font-weight:400; color:var(--muted); font-size:13px }
-.form-grid input, .form-grid select { width:100%; margin-top:4px; font:inherit; padding:10px 12px; border-radius:10px;
-  border:1px solid var(--line); background:var(--bg); color:var(--ink) }
+.seg { display:inline-flex; border:1px solid var(--line); border-radius:12px; overflow:hidden; margin-bottom:12px }
+.seg label { padding:8px 14px; cursor:pointer; font-size:15px }
+.seg input { display:none }
+.seg label:has(input:checked) { background:var(--green); color:#fff }
+.form-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px }
+.form-grid input { width:100%; font:inherit; padding:11px 12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink) }
 .wide { grid-column:1/-1 }
 .feedonly { display:none } form.feed .feedonly { display:block } form.feed .pageonly { display:none }
+.adv { margin-top:10px; font-size:14px; color:var(--muted) }
 .box code { font-size:14px }
-.box ul { margin:0; padding-left:20px; color:var(--muted); font-size:15px }
+.box ul { margin:0; padding-left:20px; font-size:15px; color:var(--muted) }
 
-@media (max-width:600px) {
+@media (max-width:640px) {
   body { font-size:16px }
   .ask { flex-direction:column }
   .go { padding:14px }
-  header h1 { font-size:24px }
+  .stats { grid-template-columns:repeat(2, 1fr) }
   .big { font-size:24px }
 }
 </style></head><body><main>
 
-<header>
-  <img src="/static/logo.png" alt="Deal Hunter logo">
-  <div><h1>Deal Hunter</h1><p>Tell me what you want. I'll tell you when the price is right.</p></div>
-</header>
+<header><img src="/static/logo.png" alt="" class="logo-bg"><h1>Deal Hunter</h1></header>
 
 <section class="ask-card">
-  <h2>What do you want to buy?</h2>
-  <p class="hint">Paste a link to the product, or just describe it, and say the most you want to pay.</p>
   <form method="post" action="/agent" class="ask" id="askform">
     <input name="message" id="message" required autocomplete="off"
-           placeholder="e.g. Tell me when AirPods Pro drop under $$180" aria-label="What do you want to buy?">
-    <button class="go" id="go">Start hunting</button>
+           placeholder="🔎 Paste a link or type: AirPods under $$180" aria-label="What do you want to buy, and for how much?">
+    <button class="go" id="go">🎯 Hunt</button>
   </form>
-  <div class="chips"><span>Try:</span>$examples</div>
+  <div class="chips">$examples</div>
   $brain_note
   $reply
   $history
 </section>
 
+<div class="stats">$stats</div>
+
 $hits
 
 <div class="list-head">
-  <h2>Your list <span class="muted">($count item$plural)</span></h2>
-  <form method="post" action="/check-all"><button>↻ Check all prices now</button></form>
+  <h2>👀 Watching</h2>
+  <form method="post" action="/check-all"><button class="icon-btn" title="Check every price now">↻ Check all</button></form>
 </div>
 <div class="items">$cards</div>
 
 <div class="footer">
-  <div class="box howto">
-    <span>⏱ I check every <b>$interval minutes</b></span>
-    <span>🔔 $bell</span>
-    <span>🛑 I only ping you once per price drop</span>
-  </div>
-
-  <details class="box"><summary>➕ Add it myself (without typing a sentence)</summary>
+  <details class="box"><summary>➕ Add manually</summary>
   <form method="post" action="/watches" id="add">
-    <div class="form-grid">
-      <label>What kind?
-        <select name="kind" onchange="this.form.className=this.value">
-          <option value="page">A product page I have a link for</option>
-          <option value="feed">Search deal websites for me</option></select></label>
-      <label class="wide pageonly">Product link <span class="help">copy it from your browser's address bar</span>
-        <input name="url" type="url" placeholder="https://www.amazon.com/dp/…"></label>
-      <label class="wide feedonly">What to look for <span class="help">words that would be in the deal's title</span>
-        <input name="keywords" placeholder="4k tv"></label>
-      <label>Tell me when it's under
-        <input name="target_price" type="number" step="0.01" min="0.01" required placeholder="199.99" inputmode="decimal"></label>
-      <label>Nickname <span class="help">optional</span>
-        <input name="name" placeholder="New headphones"></label>
+    <div class="seg">
+      <label><input type="radio" name="kind" value="page" checked>🛒 Link</label>
+      <label><input type="radio" name="kind" value="feed">🔎 Search deals</label>
     </div>
-    <details style="margin-top:12px"><summary class="muted">Advanced</summary>
-      <div class="form-grid" style="margin-top:10px">
-        <label class="feedonly">Deal feed address <span class="help">leave as is to search Slickdeals</span>
-          <input name="feed_url" value="https://slickdeals.net/newsearch.php?mode=frontpage&amp;searcharea=deals&amp;searchin=first&amp;rss=1"></label>
-        <label class="pageonly">Price element (CSS selector) <span class="help">only if the price is read wrong</span>
-          <input name="selector" placeholder=".price-now"></label>
-        <label>Currency symbol <input name="currency" value="$$" maxlength="4"></label>
+    <div class="form-grid">
+      <input class="wide pageonly" name="url" type="url" placeholder="🔗 https://www.amazon.com/dp/…" aria-label="Product link">
+      <input class="wide feedonly" name="keywords" placeholder="🔎 4k tv" aria-label="Words in the deal title">
+      <input name="target_price" type="number" step="0.01" min="0.01" required placeholder="🎯 Goal price" inputmode="decimal" aria-label="Goal price">
+      <input name="name" placeholder="🏷 Name (optional)" aria-label="Name">
+    </div>
+    <details class="adv"><summary>⚙️ Advanced</summary>
+      <div class="form-grid" style="margin-top:8px">
+        <input class="feedonly" name="feed_url" aria-label="Deal feed URL"
+          value="https://slickdeals.net/newsearch.php?mode=frontpage&amp;searcharea=deals&amp;searchin=first&amp;rss=1">
+        <input class="pageonly" name="selector" placeholder="CSS selector for the price" aria-label="CSS selector">
+        <input name="currency" value="$$" maxlength="4" aria-label="Currency symbol">
       </div></details>
-    <p style="margin:14px 0 0"><button class="small" style="padding:10px 18px">Start watching</button></p>
+    <p style="margin:12px 0 0"><button class="small">🎯 Start</button></p>
   </form></details>
 
-  <details class="box"><summary>💬 Use it from Slack</summary>
+  <details class="box"><summary>💬 Slack</summary>
     <ul>
-      <li><code>/deals ping me when a 4K TV is under $$700</code> — ask anything, like on this page</li>
-      <li><code>/deals list</code> — see your list</li>
-      <li><code>/deals check</code> — check all prices now</li>
+      <li><code>/deals 4K TV under $$700</code></li>
+      <li><code>/deals list</code></li>
+      <li><code>/deals check</code></li>
     </ul></details>
 </div>
 </main>
@@ -396,11 +381,14 @@ $hits
   document.querySelectorAll('.chip').forEach(function (c) {
     c.addEventListener('click', function () { box.value = c.dataset.msg; box.focus(); });
   });
-  form.addEventListener('submit', function () { go.disabled = true; go.textContent = 'Looking…'; });
+  form.addEventListener('submit', function () { go.disabled = true; go.textContent = '⏳'; });
   var add = document.getElementById('add');
-  add.addEventListener('submit', function (e) {
+  add.querySelectorAll('input[name=kind]').forEach(function (r) {
+    r.addEventListener('change', function () { add.className = r.value; });
+  });
+  add.addEventListener('submit', function (ev) {
     if (add.kind.value === 'feed') { add.url.value = add.feed_url.value; }
-    else if (!add.url.value) { e.preventDefault(); alert('Paste the product link first.'); add.url.focus(); }
+    else if (!add.url.value) { ev.preventDefault(); add.url.focus(); add.url.reportValidity && add.url.setCustomValidity('Paste the product link'); add.url.reportValidity(); add.url.setCustomValidity(''); }
   });
 })();
 </script>
