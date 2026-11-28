@@ -1,56 +1,62 @@
 # <img src="app/static/logo.png" width="40" align="center"> Deal Hunter
 
-A personal shopping agent that lives on a [Fly.io Sprite](https://fly.io/sprites). Tell it what you
-want in plain English. It watches product pages and deal feeds, and alerts you only when a price hits
-your target, with a short buy-or-wait verdict.
+**A little agent that watches prices for me.** 🎯
 
-Built for Fly.io Hacksgiving 2026.
+Tell it what you want in plain words, and it keeps an eye on prices. When something hits your goal,
+it lets you know, with a quick tip on whether to buy now or wait. 🛍️
+
+Built for **Fly.io Hacksgiving 2026** 🦃, running on a [Fly.io Sprite](https://fly.io/sprites).
 
 ![Deal Hunter dashboard](demo/screenshot.png)
 
-Demo video: [demo/deal-hunter-demo.mp4](demo/deal-hunter-demo.mp4)
+🎬 **Demo video:** [demo/deal-hunter-demo.mp4](demo/deal-hunter-demo.mp4)
 
-## What it does
+## ✨ What it does
 
-- **Talk to it.** "Watch https://www.amazon.com/dp/B09B8V1LZ3 and tell me if it drops under $45",
-  "Ping me when a 4K TV drops under $700", "Which of my deals is the best buy right now?". The agent
-  turns each message into an action: watch a page, watch deal feeds, change a target, remove, check,
-  or answer.
-- **Reads prices from real pages.** It tries schema.org JSON-LD, price meta tags, known retailer
-  elements, or your CSS selector. If those fail, the LLM reads the page text.
-- **Searches deal feeds when there's no link.** It matches Slickdeals and DealNews posts by keyword.
-  The LLM then checks each new match once and drops accessories, other products and store-wide sale
-  roundups, so a "$19 TV mount" never counts as a 4K TV deal.
-- **Doesn't spam you.** One alert when a price reaches the target, another only if it drops further.
-  If the price goes back above the target, the watch re-arms. Each feed post alerts at most once.
-- **Gives a verdict.** Every alert gets a one-line buy-or-wait take based on the price history.
-- **Alerts on the dashboard.** Deals that hit their goal show up as gold tiles under 🎉 Deals.
+- 💬 **Just ask.** "AirPods under $180", "Ping me when a 4K TV drops under $700", or paste a product
+  link with a price.
+- 🔗 **Watches product pages.** It reads the price straight from the page.
+- 🔎 **Searches deal sites.** No link? It looks through Slickdeals and DealNews for you, and skips
+  accessories and other noise.
+- 🎉 **Shows your deals.** Anything that hits your goal shows up as a gold tile on the dashboard.
+- 🤖 **Gives a tip.** Each deal comes with a one-line "buy now or wait" from the AI.
+- 🤫 **Doesn't spam.** One alert when a price hits your goal, another only if it drops even further.
+- 🙋 **Answers questions.** "Which of my deals is the best buy right now?"
 
-## How it uses Sprites
+## 🪁 How it uses Sprites
 
 ```
- You ── dashboard ──▶ Deal Hunter (service on a Sprite: FastAPI + scheduler + SQLite)
-                           │ no API keys on the Sprite
+ You ── dashboard ──▶ Deal Hunter (on a Sprite: FastAPI + scheduler + SQLite)
+                           │  🔒 no API keys on the Sprite
                            ▼
-             Sprites connector gateway (api.sprites.dev/v1/gateway/…)
-                           │ adds the stored credential
+             Sprites connector gateway
+                           │  adds the stored key
                            ▼
                     OpenAI (gpt-5.4-mini)
 ```
 
-- **Runs on a Sprite** as a Sprites service: it restarts on wake, and its SQLite memory lives on the
+- 🏠 **Lives on a Sprite.** The app runs as a Sprites service, and its memory (SQLite) stays on the
   Sprite's disk.
-- **OpenAI connector.** `LLM_BASE_URL` points at
-  `https://api.sprites.dev/v1/gateway/openai/<connection-id>/v1`. The gateway attaches the API key,
-  and the connector's access policy only lets Sprites named `deal-hunter*` call the chat and models
-  endpoints. A leaked Sprite can't leak the key.
+- 🔌 **Talks to OpenAI through a Sprites connector.** The connector adds the API key, so the key never
+  sits on the Sprite.
 
-## Deploy to a Sprite
+## 🚀 Try it locally
 
-Requires a Sprites API token (`org/org-id/token-id/value`, from the Fly.io dashboard → Sprites →
-Tokens).
+```bash
+uv venv && uv pip install -r requirements.txt
+LLM_MODEL=gpt-5.4-mini LLM_API_KEY=sk-... .venv/bin/uvicorn app.main:app --port 8080
+```
 
-1. Create a sprite and copy the code to `/home/sprite/deal-hunter`:
+Then open http://localhost:8080 👀
+
+🧪 Tests: `uv pip install pytest && .venv/bin/python -m pytest -q`
+
+<details>
+<summary>☁️ <b>Deploy to a Sprite</b></summary>
+
+You need a Sprites API token (Fly.io dashboard → Sprites → Tokens).
+
+1. Create a sprite and copy the code over:
 
    ```bash
    API=https://api.sprites.dev/v1/sprites; AUTH="Authorization: Bearer $SPRITES_TOKEN"
@@ -59,7 +65,7 @@ Tokens).
    curl -XPUT "$API/deal-hunter/fs/write?path=/home/sprite/dh.tgz&workingDir=/home/sprite" -H "$AUTH" --data-binary @dh.tgz
    ```
 
-2. On the sprite (`sprite console`, or the exec API), install and register the service:
+2. On the sprite, install it and start the service:
 
    ```bash
    mkdir -p ~/deal-hunter/data && tar xzf ~/dh.tgz -C ~/deal-hunter && cd ~/deal-hunter
@@ -69,7 +75,7 @@ Tokens).
    sprite-env services create web --cmd /home/sprite/deal-hunter/deploy/run.sh --dir /home/sprite/deal-hunter --http-port 8080
    ```
 
-3. Create the OpenAI connector and put its connection id into `LLM_BASE_URL` in `.env`:
+3. Create the OpenAI connector, then put its connection id into `LLM_BASE_URL` in `.env`:
 
    ```bash
    curl -XPOST https://api.sprites.dev/v1/oauth/connections/api_key -H "$AUTH" -H 'content-type: application/json' -d '{
@@ -77,52 +83,27 @@ Tokens).
      "access_policy": {"name_prefix": "deal-hunter", "allowed_endpoints": ["/v1/chat/completions", "/v1/models"]}}'
    ```
 
-To change settings, edit `.env` and run `sprite-env services restart web`. A running service's
-config can't be changed with `PUT /services/{name}`; delete it and create it again instead.
+💤 Sprites sleep when idle, and checks only run while it's awake. A cron job that calls
+`POST /api/check-all` every 30 minutes wakes it up, checks every price, and lets it sleep again.
 
-Sprites sleep when idle and wake on the next request. Scheduled checks only run while the sprite is
-awake. Rather than keeping it awake all the time, have a cron job somewhere call `POST /api/check-all`
-(with the basic-auth password) every 30 minutes: that wakes the sprite, checks every watch, and lets
-it go back to sleep.
+</details>
 
-## Run locally
+<details>
+<summary>⚙️ <b>Settings</b></summary>
 
-```bash
-uv venv && uv pip install -r requirements.txt
-LLM_MODEL=gpt-5.4-mini LLM_API_KEY=sk-... .venv/bin/uvicorn app.main:app --reload --port 8080
-```
-
-Tests: `uv pip install pytest && .venv/bin/python -m pytest -q`.
-
-## Configuration
-
-| Variable | Purpose |
+| Variable | What it does |
 |---|---|
-| `ADMIN_PASSWORD` | HTTP basic auth for the dashboard and API (any username). `/healthz` stays open. |
-| `LLM_MODEL` | e.g. `gpt-5.4-mini`. The agent is off without it. |
-| `LLM_BASE_URL` | OpenAI-compatible base URL; on a Sprite, the connector gateway URL |
-| `LLM_API_KEY` | only when not using a connector |
-| `CHECK_INTERVAL_MINUTES` | default `30` |
-| `CHECK_CONCURRENCY` | default `4` |
-| `DB_PATH` | SQLite file, default `data/deals.db` |
-| `DISABLE_SCHEDULER` | `1` turns off the background checks (useful for tests) |
+| `ADMIN_PASSWORD` | 🔒 Password for the dashboard (any username) |
+| `LLM_MODEL` | 🤖 e.g. `gpt-5.4-mini` (the AI is off without it) |
+| `LLM_BASE_URL` | 🔌 On a Sprite, the connector gateway URL |
+| `LLM_API_KEY` | 🔑 Only when not using a connector |
+| `CHECK_INTERVAL_MINUTES` | ⏱️ How often to check prices (default `30`) |
+| `DB_PATH` | 💾 SQLite file (default `data/deals.db`) |
 
-## API
+</details>
 
-```
-POST   /api/agent                   {"message": "..."} → {"reply": "..."}
-GET    /api/watches                 watches with price history
-POST   /api/watches                 {"url", "target_price", "kind": "page"|"feed", "name", "keywords", "selector", "currency"}
-POST   /api/watches/{id}/check
-DELETE /api/watches/{id}
-POST   /api/check-all
-```
+## 📝 Good to know
 
-## Notes
-
-Some retailers block automated requests: Best Buy and REI time out, LEGO, Back Market, Newegg and
-B&H return 403, and Allbirds returns 429. Amazon pages work from a Sprite but may start blocking an IP
-that checks too often. Apple Store product pages and the Slickdeals and DealNews feeds work. Keep
-check intervals reasonable and respect each site's terms.
-
-The repo also has a `Dockerfile` and `fly.toml` for running it on a regular Fly Machine instead.
+- 🛒 Some stores block bots (Best Buy, REI, LEGO, Newegg, B&H and others). Apple Store pages and the
+  Slickdeals and DealNews feeds work well, and Amazon works if you don't check too often.
+- 🙏 Please keep check intervals reasonable and respect each site's terms.
