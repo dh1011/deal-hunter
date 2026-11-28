@@ -1,15 +1,28 @@
-# <img src="app/static/logo.png" width="40" align="center"> Deal Hunter
+<p align="center">
+  <img src="app/static/logo.png" width="110" alt="">
+</p>
 
-**A little agent that watches prices for me.** 🎯
+<h1 align="center">Deal Hunter</h1>
 
-Tell it what you want in plain words, and it keeps an eye on prices. When something hits your goal,
-it lets you know, with a quick tip on whether to buy now or wait. 🛍️
+<p align="center">
+  <b>A little agent that watches prices for me</b> 🎯<br>
+  Tell it what you want in plain words. When a price hits your goal, it lets you know,<br>
+  with a quick tip on whether to buy now or wait. 🛍️
+</p>
 
-Built for **Fly.io Hacksgiving 2026** 🦃, running on a [Fly.io Sprite](https://fly.io/sprites).
+<p align="center">
+  <a href="demo/deal-hunter-demo.mp4">🎬 Demo video</a> ·
+  <a href="#-what-it-does">✨ Features</a> ·
+  <a href="#-how-it-uses-sprites">🪁 How it works</a> ·
+  <a href="#-try-it-locally">🚀 Try it</a> ·
+  <a href="https://fly.io/hacksgiving/">🦃 Hacksgiving 2026</a>
+</p>
 
-![Deal Hunter dashboard](demo/screenshot.png)
+<p align="center">
+  <img src="demo/screenshot.png" width="820" alt="Deal Hunter dashboard">
+</p>
 
-🎬 **Demo video:** [demo/deal-hunter-demo.mp4](demo/deal-hunter-demo.mp4)
+<p align="center"><sub>Built for <b>Fly.io Hacksgiving 2026</b>, running on a <a href="https://fly.io/sprites">Fly.io Sprite</a>.</sub></p>
 
 ## ✨ What it does
 
