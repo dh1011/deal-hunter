@@ -1,4 +1,4 @@
-# 🦃 Deal Hunter
+# <img src="app/static/logo.png" width="40" align="center"> Deal Hunter
 
 A personal shopping agent that lives on a [Fly.io Sprite](https://fly.io/sprites). Tell it what you
 want in plain English. It watches product pages and deal feeds, and alerts you only when a price hits
