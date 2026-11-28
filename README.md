@@ -25,20 +25,17 @@ Demo video: [demo/deal-hunter-demo.mp4](demo/deal-hunter-demo.mp4)
   If the price goes back above the target, the watch re-arms. Each feed post alerts at most once.
 - **Gives a verdict.** Every alert gets a one-line buy-or-wait take based on the price history.
 - **Alerts on the dashboard.** Deals that hit their goal show up as gold tiles under 🎉 Deals.
-- **Slack (optional, untested).** The code can post alerts through the Sprites Slack (Bot) connector
-  or an incoming webhook, and answer a `/deals` slash command. The live demo doesn't use Slack, so
-  this path hasn't been tried end to end.
 
 ## How it uses Sprites
 
 ```
- You ── dashboard / Slack ──▶ Deal Hunter (service on a Sprite: FastAPI + scheduler + SQLite)
-                                   │ no API keys on the Sprite
-                                   ▼
-                     Sprites connector gateway (api.sprites.dev/v1/gateway/…)
-                          │ adds the stored credential       │
-                          ▼                                  ▼
-                   OpenAI (gpt-5.4-mini)              Slack (Bot)
+ You ── dashboard ──▶ Deal Hunter (service on a Sprite: FastAPI + scheduler + SQLite)
+                           │ no API keys on the Sprite
+                           ▼
+             Sprites connector gateway (api.sprites.dev/v1/gateway/…)
+                           │ adds the stored credential
+                           ▼
+                    OpenAI (gpt-5.4-mini)
 ```
 
 - **Runs on a Sprite** as a Sprites service: it restarts on wake, and its SQLite memory lives on the
@@ -47,8 +44,6 @@ Demo video: [demo/deal-hunter-demo.mp4](demo/deal-hunter-demo.mp4)
   `https://api.sprites.dev/v1/gateway/openai/<connection-id>/v1`. The gateway attaches the API key,
   and the connector's access policy only lets Sprites named `deal-hunter*` call the chat and models
   endpoints. A leaked Sprite can't leak the key.
-- **Slack (Bot) connector.** Optional and untested: `SLACK_GATEWAY_URL` + `SLACK_CHANNEL`, and alerts
-  are posted with `chat.postMessage` through the gateway.
 
 ## Deploy to a Sprite
 
@@ -82,9 +77,6 @@ Tokens).
      "access_policy": {"name_prefix": "deal-hunter", "allowed_endpoints": ["/v1/chat/completions", "/v1/models"]}}'
    ```
 
-4. For Slack, add a **Slack (Bot)** connector in the dashboard (Sprites → Connectors), allow the
-   sprite, and set `SLACK_GATEWAY_URL` / `SLACK_CHANNEL`.
-
 To change settings, edit `.env` and run `sprite-env services restart web`. A running service's
 config can't be changed with `PUT /services/{name}`; delete it and create it again instead.
 
@@ -106,31 +98,14 @@ Tests: `uv pip install pytest && .venv/bin/python -m pytest -q`.
 
 | Variable | Purpose |
 |---|---|
-| `ADMIN_PASSWORD` | HTTP basic auth for the dashboard and API (any username). `/healthz` and `/slack/command` stay open; the latter checks Slack's request signature. |
+| `ADMIN_PASSWORD` | HTTP basic auth for the dashboard and API (any username). `/healthz` stays open. |
 | `LLM_MODEL` | e.g. `gpt-5.4-mini`. The agent is off without it. |
 | `LLM_BASE_URL` | OpenAI-compatible base URL; on a Sprite, the connector gateway URL |
 | `LLM_API_KEY` | only when not using a connector |
-| `SLACK_GATEWAY_URL`, `SLACK_CHANNEL` | Slack (Bot) connector delivery |
-| `SLACK_WEBHOOK_URL` | alternative: incoming webhook |
-| `SLACK_SIGNING_SECRET` | enables the `/deals` slash command |
 | `CHECK_INTERVAL_MINUTES` | default `30` |
 | `CHECK_CONCURRENCY` | default `4` |
 | `DB_PATH` | SQLite file, default `data/deals.db` |
 | `DISABLE_SCHEDULER` | `1` turns off the background checks (useful for tests) |
-
-Alerts with no Slack configured are kept on the dashboard (🎉 Deals) and in the log.
-
-## Slack commands (untested)
-
-```
-/deals add <url> <target> [name]
-/deals feed <rss-url> <target> <keywords…>
-/deals list
-/deals target <id> <price>
-/deals remove <id>
-/deals check
-/deals ping me when a 4K TV is under $400      ← anything else goes to the agent
-```
 
 ## API
 
@@ -141,7 +116,6 @@ POST   /api/watches                 {"url", "target_price", "kind": "page"|"feed
 POST   /api/watches/{id}/check
 DELETE /api/watches/{id}
 POST   /api/check-all
-POST   /api/test-slack
 ```
 
 ## Notes
