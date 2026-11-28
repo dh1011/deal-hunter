@@ -24,8 +24,10 @@ Demo video: [demo/deal-hunter-demo.mp4](demo/deal-hunter-demo.mp4)
 - **Doesn't spam you.** One alert when a price reaches the target, another only if it drops further.
   If the price goes back above the target, the watch re-arms. Each feed post alerts at most once.
 - **Gives a verdict.** Every alert gets a one-line buy-or-wait take based on the price history.
-- **Slack.** Alerts go out through the Sprites Slack (Bot) connector, or an incoming webhook.
-  `/deals` works as a slash command, and anything that isn't a known command goes to the agent.
+- **Alerts on the dashboard.** Deals that hit their goal show up as gold tiles under 🎉 Deals.
+- **Slack (optional, untested).** The code can post alerts through the Sprites Slack (Bot) connector
+  or an incoming webhook, and answer a `/deals` slash command. The live demo doesn't use Slack, so
+  this path hasn't been tried end to end.
 
 ## How it uses Sprites
 
@@ -45,8 +47,8 @@ Demo video: [demo/deal-hunter-demo.mp4](demo/deal-hunter-demo.mp4)
   `https://api.sprites.dev/v1/gateway/openai/<connection-id>/v1`. The gateway attaches the API key,
   and the connector's access policy only lets Sprites named `deal-hunter*` call the chat and models
   endpoints. A leaked Sprite can't leak the key.
-- **Slack (Bot) connector.** Optional: `SLACK_GATEWAY_URL` + `SLACK_CHANNEL`, and alerts are posted
-  with `chat.postMessage` through the gateway.
+- **Slack (Bot) connector.** Optional and untested: `SLACK_GATEWAY_URL` + `SLACK_CHANNEL`, and alerts
+  are posted with `chat.postMessage` through the gateway.
 
 ## Deploy to a Sprite
 
@@ -87,7 +89,9 @@ To change settings, edit `.env` and run `sprite-env services restart web`. A run
 config can't be changed with `PUT /services/{name}`; delete it and create it again instead.
 
 Sprites sleep when idle and wake on the next request. Scheduled checks only run while the sprite is
-awake, so for round-the-clock hunting have an uptime pinger load `/healthz` every few minutes.
+awake. Rather than keeping it awake all the time, have a cron job somewhere call `POST /api/check-all`
+(with the basic-auth password) every 30 minutes: that wakes the sprite, checks every watch, and lets
+it go back to sleep.
 
 ## Run locally
 
@@ -112,10 +116,11 @@ Tests: `uv pip install pytest && .venv/bin/python -m pytest -q`.
 | `CHECK_INTERVAL_MINUTES` | default `30` |
 | `CHECK_CONCURRENCY` | default `4` |
 | `DB_PATH` | SQLite file, default `data/deals.db` |
+| `DISABLE_SCHEDULER` | `1` turns off the background checks (useful for tests) |
 
-Alerts with no Slack configured are kept in the dashboard's "Recent alerts" and the log.
+Alerts with no Slack configured are kept on the dashboard (🎉 Deals) and in the log.
 
-## Slack commands
+## Slack commands (untested)
 
 ```
 /deals add <url> <target> [name]
@@ -139,20 +144,11 @@ POST   /api/check-all
 POST   /api/test-slack
 ```
 
-## Recording the demo
-
-`demo/record.py` drives the live app with Playwright and records a video (title card, three agent
-requests, summary card):
-
-```bash
-DEMO_URL=https://<sprite>.sprites.app/ DEMO_PASSWORD=... python demo/record.py out/
-```
-
-Start from an empty watchlist so the agent builds it on camera.
-
 ## Notes
 
-Some retailers (Best Buy, REI, LEGO, Back Market) block requests from cloud IPs. Amazon pages and the
-Slickdeals and DealNews feeds work. Keep check intervals reasonable and respect each site's terms.
+Some retailers block automated requests: Best Buy and REI time out, LEGO, Back Market, Newegg and
+B&H return 403, and Allbirds returns 429. Amazon pages work from a Sprite but may start blocking an IP
+that checks too often. Apple Store product pages and the Slickdeals and DealNews feeds work. Keep
+check intervals reasonable and respect each site's terms.
 
 The repo also has a `Dockerfile` and `fly.toml` for running it on a regular Fly Machine instead.
